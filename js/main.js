@@ -216,6 +216,9 @@ function setActiveNavLink() {
    9. KONTAKTFORMULAR – Client-side Validierung
    ============================================================ */
 const contactForm = document.querySelector('#contact-form');
+// Zeitpunkt des Seitenaufrufs – für die Mindest-Ausfüllzeit (Spam-Schutz,
+// geprüft in functions/api/kontakt.js). Wird nur mitgeschickt, nicht gespeichert.
+const formularGeladen = Date.now();
 if (contactForm) {
   contactForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -265,7 +268,10 @@ if (contactForm) {
     fetch('/api/kontakt', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.fromEntries(new FormData(contactForm).entries()))
+      body: JSON.stringify({
+        ...Object.fromEntries(new FormData(contactForm).entries()),
+        'formular-dauer': Date.now() - formularGeladen
+      })
     })
       .then(async (response) => {
         const data = await response.json().catch(() => ({}));

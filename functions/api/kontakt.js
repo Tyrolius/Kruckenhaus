@@ -5,7 +5,16 @@
  * Ersetzt das frühere Netlify-Forms-Backend.
  *
  * Ablauf pro Anfrage:
- *   1. Spam-Schutz (Honeypot-Feld "bot-field").
+ *   1. Spam-Schutz in drei Stufen:
+ *      a) Honeypot-Feld "bot-field" ausgefüllt → still verwerfen.
+ *      b) Ausfüllzeit: js/main.js schickt "formular-dauer" mit (Millisekunden
+ *         zwischen Seitenaufruf und Absenden). Unter 3 Sekunden schafft das
+ *         kein Mensch → still verwerfen.
+ *      c) Verdacht (Ausfüllzeit fehlt, weil direkt an die Schnittstelle
+ *         geschickt wurde, oder mehrere Links in der Nachricht / ein Link im
+ *         Namen): Die Anfrage wird mit dem Vermerk "[Spamverdacht]" nur in
+ *         D1 gespeichert, es geht KEINE E-Mail raus – so geht nichts Echtes
+ *         verloren, landet aber auch nicht im Postfach.
  *   2. Pflichtfelder validieren (name, email und entweder Nachricht
  *      oder Zeitraum – Terminanfragen aus dem Buchungskalender auf
  *      preise.html dürfen ohne Nachricht kommen).
@@ -60,6 +69,27 @@ async function readPayload(request) {
   // Fallback: klassische Formular-Kodierung
   const form = await request.formData();
   return Object.fromEntries(form.entries());
+}
+
+// Mindest-Ausfüllzeit in Millisekunden (siehe Kopfkommentar, Stufe b).
+const MINDEST_DAUER_MS = 3000;
+
+// Links zählen (http://, https://, www.).
+function anzahlLinks(text) {
+  return (String(text || '').match(/https?:\/\/|www\./gi) || []).length;
+}
+
+// Spam-Einschätzung ohne IP-Adresse oder Browserkennung.
+// Rückgabe: 'verwerfen', 'verdacht' oder null (unauffällig).
+function spamPruefen(payload, data) {
+  const dauer = Number(payload['formular-dauer']);
+  if (payload['formular-dauer'] !== undefined && payload['formular-dauer'] !== '') {
+    if (!Number.isFinite(dauer) || dauer < MINDEST_DAUER_MS) return 'verwerfen';
+  } else {
+    return 'verdacht';
+  }
+  if (anzahlLinks(data.name) > 0 || anzahlLinks(data.message) >= 2) return 'verdacht';
+  return null;
 }
 
 // Gemeinsamer Versand über die Resend-API.
@@ -230,6 +260,17 @@ export async function onRequestPost({ request, env }) {
     return json({ ok: false, error: 'Die Abreise muss nach der Anreise liegen.' }, 400);
   }
 
+  // Spam-Prüfung (Stufen b und c). Protokoll ohne Gastdaten.
+  const spam = spamPruefen(payload, data);
+  if (spam === 'verwerfen') {
+    console.log('Kontaktformular: Spam verworfen (zu schnell ausgefüllt).');
+    return json({ ok: true });
+  }
+  if (spam === 'verdacht') {
+    console.log('Kontaktformular: Spamverdacht – nur gespeichert, keine E-Mail.');
+    data.message = `[Spamverdacht] ${data.message}`;
+  }
+
   // 3. In D1 speichern (Archiv aller Anfragen)
   if (env.DB) {
     try {
@@ -252,6 +293,9 @@ export async function onRequestPost({ request, env }) {
       console.error('D1-Insert fehlgeschlagen:', err);
     }
   }
+
+  // Bei Spamverdacht keine E-Mails – die Anfrage liegt nur in D1.
+  if (spam === 'verdacht') return json({ ok: true });
 
   // 4. Benachrichtigungs-E-Mail
   try {
